@@ -1,0 +1,18 @@
+healthCheckTimeout: 120
+
+models:
+  "local-fast":
+    cmd: |
+      llama-server
+      -m ./models/MiniCPM5-15B-A2.5B-IQ4_XS.gguf
+      --host 127.0.0.1
+      --port ${PORT}
+      -ngl 99
+      -c 32768
+      -np 2
+      -kvu
+      -fa on
+      --jinja
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+    ttl: 300
