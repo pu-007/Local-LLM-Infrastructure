@@ -1,206 +1,502 @@
-# Local LLM Infrastructure (`llama-swap` + `llama.cpp`)
+# Local LLM Infrastructure
 
-面向 12GB 显存笔记本（RTX 5070 Ti Laptop GPU，实际专用显存 11.7GB）的轻量级本地大模型推理基础设施。
-采用 **「Local Fast + Cloud Deep」** 混合架构：本地模型负责高频、低延迟、批量且注重隐私的轻中度任务，复杂长上下文与重型编码任务交由云端大模型处理。
+> 面向 **12GB 显存笔记本（RTX 5070 Ti Laptop GPU，实际可用专用显存 11.7GB）** 的轻量级本地大模型推理与混合路由基础设施。
+> 核心范式：**「Local Fast（本地极速） + Free Cloud Tier（个人免费云端主力） + Cloud Deep（重型工程旗舰）」** 三层协同架构。
 
 ---
 
-## 架构总览
+## 目录
 
-通过 `llama-swap` 将底层 `llama-server` 抽象为标准 OpenAI 兼容接口（角色名 `local-fast`），由 Magpie 统一调度本地与云端算力：
+- [1. 设计理念与三层分工](https://www.google.com/search?q=%231-%E8%AE%BE%E8%AE%A1%E7%90%86%E5%BF%B5%E4%B8%8E%E4%B8%89%E5%B1%82%E5%88%86%E5%B7%A5)
+- [2. 系统架构与路由流程图](https://www.google.com/search?q=%232-%E7%B3%BB%E7%BB%9F%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%B7%AF%E7%94%B1%E6%B5%81%E7%A8%8B%E5%9B%BE)
+- [3. 硬件基准与目录结构](https://www.google.com/search?q=%233-%E7%A1%AC%E4%BB%B6%E5%9F%BA%E5%87%86%E4%B8%8E%E7%9B%AE%E5%BD%95%E7%BB%93%E6%9E%84)
+- [4. 实测性能基准与对比](https://www.google.com/search?q=%234-%E5%AE%9E%E6%B5%8B%E6%80%A7%E8%83%BD%E5%9F%BA%E5%87%86%E4%B8%8E%E5%AF%B9%E6%AF%94)
+- [5. 从零搭建详细步骤](https://www.google.com/search?q=%235-%E4%BB%8E%E9%9B%B6%E6%90%AD%E5%BB%BA%E8%AF%A6%E7%BB%86%E6%AD%A5%E9%AA%A4)
+- [Step 1：部署原生 CUDA 13 推理后端](https://www.google.com/search?q=%23step-1%E9%83%A8%E7%BD%B2%E5%8E%9F%E7%94%9F-cuda-13-%E6%8E%A8%E7%90%86%E5%90%8E%E7%AB%AF)
+- [Step 2：配置 llama-swap 动态 64K 共享池](https://www.google.com/search?q=%23step-2%E9%85%8D%E7%BD%AE-llama-swap-%E5%8A%A8%E6%80%81-64k-%E5%85%B1%E4%BA%AB%E6%B1%A0)
+- [Step 3：构建高可用免费云端池（避坑公共共享池）](https://www.google.com/search?q=%23step-3%E6%9E%84%E5%BB%BA%E9%AB%98%E5%8F%AF%E7%94%A8%E5%85%8D%E8%B4%B9%E4%BA%91%E7%AB%AF%E6%B1%A0%E9%81%BF%E5%9D%91%E5%85%AC%E5%85%B1%E5%85%B1%E4%BA%AB%E6%B1%A0)
+- [Step 4：使用 Magpie CLI 重构三梯队路由组 group/free](https://www.google.com/search?q=%23step-4%E4%BD%BF%E7%94%A8-magpie-cli-%E9%87%8D%E6%9E%84%E4%B8%89%E6%A2%AF%E9%98%9F%E8%B7%AF%E7%94%B1%E7%BB%84-groupfree)
+- [Step 5：配置 Magpie 资源库（64K 省上下文关键优化）](https://www.google.com/search?q=%23step-5%E9%85%8D%E7%BD%AE-magpie-%E8%B5%84%E6%BA%90%E5%BA%9364k-%E7%9C%81%E4%B8%8A%E4%B8%8B%E6%96%87%E5%85%B3%E9%94%AE%E4%BC%98%E5%8C%96)
+
+- [6. Harness 选型与客户端接入](https://www.google.com/search?q=%236-harness-%E9%80%89%E5%9E%8B%E4%B8%8E%E5%AE%A2%E6%88%B7%E7%AB%AF%E6%8E%A5%E5%85%A5)
+- [7. Magpie CLI 日常运维速查](https://www.google.com/search?q=%237-magpie-cli-%E6%97%A5%E5%B8%B8%E8%BF%90%E7%BB%B4%E9%80%9F%E6%9F%A5)
+- [8. 关键避坑与边界提醒](https://www.google.com/search?q=%238-%E5%85%B3%E9%94%AE%E9%81%BF%E5%9D%91%E4%B8%8E%E8%BE%B9%E7%95%8C%E6%8F%90%E9%86%92)
+
+---
+
+## 1. 设计理念与三层分工
+
+在 12GB 显存笔记本上硬跑稠密大模型（14B/32B Dense）通常又卡又占显存，而把所有简单任务全扔给云端 API 又面临高延迟、限流和隐私暴露问题。本方案通过 **MoE 轻量本地模型 + 原生 CUDA 13 + 动态 KV 共享池 + Magpie 混合路由网关**，将不同算力精准分配给最合适的开发场景：
+
+| 层级           | 算力底座                    | 典型速度 / 上下文 | 最佳 Harness / 客户端 | 核心职责 |
+| -------------- | --------------------------- | ----------------- | --------------------- | -------- |
+| **Local Fast** | `llama-swap/local-fast`<br> |
+
+<br>(`MiniCPM5-15B-A2.5B-IQ4_XS`) | 短上下文 **140–179 tok/s**<br>
+
+<br>30K 上下文 **64–74 tok/s**<br>
+
+<br>动态 **64K** 共享池 | **Zed** / **Neovim**<br>
+
+<br>**OpenCode** (WSL2) | 行内重构、报错解释、改文档、写脚本、Git 提交与变基、OpenCode `small_model` 杂活、离线/限流终极兜底 |
+| **Free Cloud Tier** | `group/free` 路由组<br>
+
+<br>（10 个人渠道 + 4 外部备份 + 1 本地兜底） | 主力实测 **166 tok/s**<br>
+
+<br>最大 **1M** 上下文 | **OpenCode** / **Codex**<br>
+
+<br>**`omp`** (轻中度任务) | 常规编码开发、长文深度分析、规则严谨的 Skill（如去 AI 味三层检测） |
+| **Cloud Deep** | 云端旗舰订阅 / 商业主力模型 | **200K+** 上下文 | **`omp` (oh-my-pi)**<br>
+
+<br>多 Agent 工作台 | 跨文件大型重构、陌生代码库深潜、LSP 语义追踪与子 Agent 安全/代码审查 |
+
+---
+
+## 2. 系统架构与路由流程图
+
+### 2.1 端到端系统与混合路由全景
+
+```mermaid
+flowchart TB
+    subgraph WSL ["WSL2 Arch Linux / Windows 客户端层 (Mirrored Networking)"]
+        ZED["Zed / Neovim<br/>(Inline Assist · 2K–6K)"]
+        OC["OpenCode<br/>(日常轻活 · 标准 Replace)"]
+        OMP["omp / oh-my-pi<br/>(重型工程 · LSP + Hashline)"]
+    end
+
+    subgraph MAGPIE ["Magpie 统一路由与资源网关"]
+        RES["资源库优化<br/>RTK 终端压缩 · MCP 按需加载 · Skill 路由"]
+        DIRECT["直连通路<br/>llama-swap/local-fast"]
+        GROUP["路由组 group/free<br/>routing=order · stays=session<br/>TTFT 30s 超时切换 · context=1M"]
+    end
+
+    subgraph FREECLOUD ["免费云端层 (Tier 1 & Tier 2)"]
+        OFM["Tier 1: Our Free Model (:18900)<br/>个人独立账号渠道 (10 模型跨平台错开)<br/>TRAE · WorkBuddy · CodeArts · Buddy · LobsterAI"]
+        EXT["Tier 2: 外部免费公共备份 (4 模型)<br/>OpenCode Zen · OpenRouter<br/>(双 Key 轮流 + 会话保持自动)"]
+    end
+
+    subgraph LOCAL ["Windows 宿主机本地推理层 (RTX 5070 Ti 12GB)"]
+        SWAP["llama-swap (:8080)<br/>按需冷热启停 ttl: 300s"]
+        SERVER["llama-server (llama.cpp-cu13 / CUDA 13)<br/>MiniCPM5-15B-A2.5B-IQ4_XS<br/>-c 65536 -np 2 -kvu (VRAM 10.5~10.7 / 11.7 GB)"]
+    end
+
+    ZED --> DIRECT
+    OC -->|日常轻活 / small_model| DIRECT
+    OC -->|"/model 秒切云端"| GROUP
+    OMP -->|主力编码 / 复杂任务| GROUP
+
+    RES -.->|注入精简上下文| OC
+    RES -.->|注入精简上下文| OMP
+
+    DIRECT --> SWAP
+    GROUP -->|"优先 1~10"| OFM
+    OFM -->|"限流 / 30s 无首字"| EXT
+    EXT -->|"全忙且上下文 ≤ 64K 兜底"| SWAP
+    SWAP --> SERVER
+
+```
+
+### 2.2 动态 64K KV 池与 `group/free` 故障转移机制
 
 ```mermaid
 flowchart LR
-    subgraph Clients["上层应用与工作流"]
-        A1["omp / AI 编码助手"]
-        A2["GitHub Stars Manager"]
-        A3["Obsidian 知识库 (Copilot/Smart Connections)"]
-        A4["Git Commit / 自动化脚本"]
-    end
+    REQ["Agent 发起请求"] --> LEN{"当前上下文长度"}
 
-    subgraph Router["统一网关与调度"]
-        M["Magpie (OpenAI/Anthropic 网关)"]
-    end
+    LEN -->|"> 64K Token"| SKIP["Magpie 自动跳过 local-fast<br/>仅在 128K~1M 云端池流转"]
+    LEN -->|"≤ 64K Token"| T1["尝试 Tier 1 个人账号主力<br/>(#1 TRAE → #2 WorkBuddy → ...)"]
 
-    subgraph Local["本地极速推理 (RTX 5070 Ti · CUDA 13)"]
-        LS["llama-swap (127.0.0.1:8080)<br/>角色抽象: local-fast | TTL: 300s"]
-        SRV["llama-server (llama.cpp-cu13)<br/>-c 32768 -np 2 -kvu (动态 32K)"]
-        MOD[("MiniCPM5-15B-A2.5B<br/>IQ4_XS (8.03 GiB)")]
-    end
+    SKIP --> T1
 
-    subgraph Cloud["云端深度推理"]
-        C1["OpenRouter / 商业 API<br/>(长上下文 / 重型编码 / 复杂 MCP)"]
-    end
+    T1 --> OK1{"30 秒内正常吐字?"}
+    OK1 -->|是| LOCK["stays=session<br/>锁定当前模型复用前缀缓存"]
+    OK1 -->|"否 (429/超时)"| NEXT["被限流模型保持原位冷却<br/>立刻顺延下一渠道 (Tier 1 → Tier 2)"]
 
-    Clients --> M
-    M -- "高频 / 路由 / 批量 / 隐私任务<br/>(直连 Direct)" --> LS
-    LS -- "按需拉起 & 闲置回收" --> SRV
-    SRV --> MOD
-    M -- "重型任务 / 超长上下文" --> C1
+    NEXT --> OK2{"云端全部不可用?"}
+    OK2 -->|否| LOCK
+    OK2 -->|"是且 ≤ 64K"| FALLBACK["Tier 3 终极兜底<br/>llama-swap/local-fast"]
+
+    FALLBACK --> KV{"64K 动态 KV 池 (-np 2 -kvu)"}
+    KV -->|"单并发"| S1["独享全部 64K 上下文"]
+    KV -->|"双并发"| S2["动态弹性分配<br/>如 32K+32K / 50K+14K<br/>(总和 ≤ 65536 即零溢出)"]
+
 ```
 
 ---
 
-## 仓库目录结构
+## 3. 硬件基准与目录结构
+
+### 实测宿主机环境
+
+- **GPU**：NVIDIA GeForce RTX 5070 Ti Laptop GPU（12GB GDDR7，Windows 实际可用专用显存 **11.7 GB**，Blackwell 架构）
+- **CPU / RAM**：Intel Core Ultra 9 / 32GB 双通道内存
+- **系统架构**：Windows 11（宿主机跑原生 CUDA 13 推理与 Magpie）+ **WSL2 Arch Linux**（开启 Mirrored Networking，作为主力开发与终端 Agent 环境）
+
+### 本地目录结构（`C:\Users\zion\Apps\llm`）
 
 ```text
-.
-├── .gitignore             # 忽略 *.gguf 与 *.aria2 临时文件
-├── README.md              # 项目文档与性能实测
-├── config.yaml            # llama-swap 网关与最优推理参数
-├── download.ps1           # Windows (PowerShell) 国内镜像满速下载脚本
-├── download.sh            # WSL / Linux 国内镜像满速下载脚本
-├── setup-magpie.ps1       # Magpie CLI 一键注册与配置脚本
-├── start-llama-swap.vbs   # Windows 免提权静默开机自启脚本
-└── models/
-    └── MiniCPM5-15B-A2.5B-IQ4_XS.gguf
+C:\Users\zion\Apps\llm/          # WSL 内映射路径: /mnt/c/Users/zion/Apps/llm
+├── bin/
+│   ├── llama-swap.exe           # OpenAI 兼容网关，负责按需启停与内存回收
+│   └── llama.cpp-cu13/          # 原生 CUDA 13 编译版 llama-server 与依赖 DLL
+├── models/
+│   └── MiniCPM5-15B-A2.5B-IQ4_XS.gguf
+├── scripts/
+│   └── download_model.ps1       # 模型自动化下载/校验脚本
+├── config.yaml                  # llama-swap 核心模型与并发配置
+└── README.md
+
 ```
 
 ---
 
-## 前置软件与环境
+## 4. 实测性能基准与对比
 
-> **避坑提示**：切勿使用 WinGet 默认安装的 `ggml.llamacpp`（默认打包通用 **Vulkan** 后端，在 NVIDIA 显卡上速度只有原生 CUDA 的 1/3）。请务必通过 Scoop 安装原生 **CUDA 13** 版本。
+### 4.1 后端与显存压测（RTX 5070 Ti 12GB）
 
-| 软件 | 作用 | 安装方式 (Windows Scoop) |
-| :--- | :--- | :--- |
-| **CUDA Toolkit 13.x** | 提供 NVIDIA Blackwell (RTX 50 系) 原生算力驱动 | 官网安装（若不想装全局 CUDA，下方直接装 `llama.cpp-cu13-dll`） |
-| **`llama.cpp-cu13`** | 底层高性能 GGUF 推理引擎 (`llama-server` / `llama-bench`) | `scoop bucket add versions`<br>`scoop install versions/llama.cpp-cu13` |
-| **`llama-swap`** | 轻量级本地网关，负责角色抽象、按需拉起进程与闲置自动释放显存 | `scoop install llama-swap` |
-| **`aria2`** | 多线程满速下载 GGUF 模型权重 | `scoop install aria2` |
-| **`Magpie`** | 统一 AI 网关与 Agent 模型管理工具 | 官网安装，提供 `magpie.com` CLI |
+从通用 Vulkan 切换至 **Blackwell 原生 CUDA 13 (`llama.cpp-cu13`)** 后，推理吞吐实现跨越式提升，64K 满池配置下仍留有充足安全垫：
 
----
+| 测试指标                         | 实测数据                  | 备注                                   |
+| -------------------------------- | ------------------------- | -------------------------------------- |
+| **Prompt Prefill（提示词处理）** | **~5,951 tok/s**          | 彻底消除长上下文首次载入卡顿           |
+| **短上下文生成（2K–6K）**        | **140 – 179 tok/s**       | Zed / Neovim 行内编辑几乎瞬时刷完 Diff |
+| **长上下文生成（28K–34.5K）**    | **54 – 74.3 tok/s**       | 上下文过半依然快于多数云端高峰期接口   |
+| **首字延迟（TTFT，缓存命中）**   | **94 – 313 ms**           | 前缀缓存命中率实测 **97.9% – 99.82%**  |
+| **专用 GPU 显存占用（64K 池）**  | **10.5 – 10.7 / 11.7 GB** | 保留 **1.0 – 1.2 GB** 显存余量         |
+| **共享 GPU 内存占用**            | **0.2 – 0.3 / 17.9 GB**   | **零显存溢出（Zero Spillover）**       |
 
-## 模型选型与 MiniCPM 家族
+### 4.2 同一工程任务下 Harness 实测对比（`omp` vs `OpenCode`）
 
-### 当前主力：`MiniCPM5-15B-A2.5B` (`IQ4_XS`)
-* **架构优势**：MoE（混合专家）架构，总参数 15B，每次推理仅激活 **2.5B** 参数，兼顾高智力与极速吞吐；注意力层采用极省显存的 GQA 设计，配合 KV Cache 量化可轻松跑出 32K 上下文。
-* **为什么选 `IQ4_XS`（8.03 GiB / 8.63 GB）**：
-  * Windows 桌面、外接 2K 180Hz 显示器与虚拟屏会常驻占用 ~2GB 专用显存，实际留给模型的安全空间约 **9.7GB～10GB**。
-  * `IQ4_XS` 采用带 imatrix 校准的非线性 4-bit 量化，精度非常接近 `Q4_K_M`（9.12 GB），却多省出 **0.5GB** 显存，确保 100% 运行在专用显存内，彻底杜绝溢出到共享显存导致的掉速雪崩。
+**测试任务**：给 `local-fast` 下达完全相同的 Prompt，要求读取本地项目 README、校验 GitHub 仓库真实性，并在个人主页 `README.md` 适当位置插入规范条目。
 
-### MiniCPM 其他系列（后续扩展方向）
-* **MiniCPM-V / MiniCPM-o（多模态端侧系列）**：面壁智能的明星多模态线，支持高精度 OCR、图片理解、视频流甚至实时音视频交互。未来可在 `llama-swap` 中新增 `local-vision` 槽位挂载其 GGUF + `mmproj` 视觉投影文件，实现本地离线识图、PDF 图表解析与截图问答。
+| 对比维度             | `omp` (oh-my-pi)                       | `OpenCode`                                                           |
+| -------------------- | -------------------------------------- | -------------------------------------------------------------------- |
+| **编辑工具协议**     | 自定义 `hashline edit`（`[PATH#TAG]`） | 标准 `oldString` / `newString` 替换                                  |
+| **最终上下文占用**   | 34.5K（占 64K 的 53%）                 | **27.8K（占 64K 的 43%）**                                           |
+| **编辑命中率**       | 连报错 3 次后才绕过*                   | **2 次编辑全部一次通过**（12 次请求 0 失败）                         |
+| **任务尾声生成速度** | 54 – 59 tok/s                          | **64 – 67 tok/s**（全程均速 68 – 74.3 tok/s）                        |
+| **首字延迟 (TTFT)**  | 156 – 241 ms                           | **105 – 313 ms**                                                     |
+| **显存占用**         | 10.5 / 11.7 GB                         | 10.7 / 11.7 GB                                                       |
+| **最终交付表现**     | 精准插入 6 行并 `git diff` 自检        | 全程 `1m 17s`；主动 `fetch` 验证仓库、新增独立章节并同步更新底部索引 |
 
----
+> *** 报错根因分析**：`omp` 的 `hashline edit` 将顶格 `[PATH#TAG]` 视为文件头，当插入内容中出现顶格 Markdown 链接 `[Open the project ↗](...)` 时触发解析器误判，且 2.5B 激活参数小模型对小众 DSL 容错率较低，导致思考链多绕三轮弯路。
 
-## 实测性能（RTX 5070 Ti Laptop 12GB）
+### 4.3 本地 Agent 自主排错实测（Git Push 冲突自愈）
 
-### 1. `llama-bench` 理论基准：CUDA 13 vs Vulkan
-测试命令：`llama-bench -m .\models\MiniCPM5-15B-A2.5B-IQ4_XS.gguf -ngl 99 -fa 1`
+在 `OpenCode + local-fast` 完成修改并执行 `commit`（`18.0s · 65.7 tok/s`）与 `push` 时，遇到远端已有 3 条自动刷新提交导致 `non-fast-forward` 拒推：
 
-| 后端 | 测试项 | 速度 (tok/s) | 说明 |
-| :--- | :--- | ---: | :--- |
-| Vulkan (WinGet 默认) | `pp512` (读取) | 1522.05 | 通用图形接口，未吃满硬件算力 |
-| Vulkan (WinGet 默认) | `tg128` (生成) | 61.15 | 仅为原生 CUDA 的 1/3 |
-| **CUDA 13 (`llama.cpp-cu13`)** | **`pp512` (读取)** | **5951.28** | **翻近 4 倍，5000 字长文本 1 秒内读完** |
-| **CUDA 13 (`llama.cpp-cu13`)** | **`tg128` (生成)** | **179.52** | **翻近 3 倍，满血 Blackwell 算力释放** |
+1. 模型没有盲目 `git pull` 制造难看的 Merge Commit，更没有危险地 `--force`。
+2. 自主执行 `git fetch origin && git log` 核对远端与本地差异（思考仅 `1.0s + 2.1s + 3.0s`）。
+3. 识别出无实质冲突后，**主动采用 `git rebase` 变基** 将本地提交干净拼接到最新基底并成功推送（总耗时 `56.0s` 含网络往返，生成速度 **67.4 tok/s**）。
 
-### 2. 真实业务场景实测（批量分析 GitHub Stars）
-* **端到端输出速度**：稳定在 **~140 tok/s**，单仓库分析平均耗时 **2.5～4.5 秒**。
-* **显存与功耗表现**：专用显存 **9.8 / 11.7 GB**，共享显存 **0.2 GB**（零溢出），GPU 满载 **95% / 129W / 75°C**。
-* **缓存命中率**：连续批量任务前缀缓存命中 **30%～40%**，多轮对话可达 **98%+**。
+相比上一代稠密本地编码模型（如 Qwen3 Coder 在长上下文下的严重掉速与工具调用僵化），新一代 **15B-A2.5B MoE + 原生 CUDA 13 + 低摩擦 Harness** 已经真正达到日常主力可用水准。
 
 ---
 
-## 核心配置与参数逐项解析 (`config.yaml`)
+## 5. 从零搭建详细步骤
 
-采用 **`-c 32768 -np 2 -kvu`** 动态统一缓存池方案：
-* **单请求不并发时**：独享全部 **32K** 上下文，不浪费任何显存（轻松应对挂载多个 MCP 工具的 Agent）。
-* **2 并发同时运行**：动态瓜分 32K 池子（如 `2K + 2K` 批量扫库），大幅提升吞吐。
+### Step 1：部署原生 CUDA 13 推理后端
+
+1. 下载与本机驱动匹配的 **`llama.cpp` CUDA 13 (`cu13`)** 预编译包，解压至 `C:\Users\zion\Apps\llm\bin\llama.cpp-cu13\`。
+2. 下载 **`llama-swap`** Windows 二进制文件至 `C:\Users\zion\Apps\llm\bin\llama-swap.exe`。
+3. 拉取量化模型 **`MiniCPM5-15B-A2.5B-IQ4_XS.gguf`** 放至 `C:\Users\zion\Apps\llm\models\`。
+
+> [!IMPORTANT]
+> **RTX 50 系（Blackwell）避坑提醒**：务必使用原生 **CUDA 13** 构建版本，切勿为了省事使用 Vulkan 后端。实测 Vulkan 在 Blackwell 上会导致 Prompt 预填充和长上下文吞吐断崖式下跌。
+
+---
+
+### Step 2：配置 `llama-swap` 动态 64K 共享池
+
+在 `C:\Users\zion\Apps\llm\config.yaml` 中写入如下核心配置（确保监听 `127.0.0.1:8080`）：
 
 ```yaml
 healthCheckTimeout: 120
+logLevel: info
 
 models:
   "local-fast":
-    cmd: |
-      llama-server
-      -m ./models/MiniCPM5-15B-A2.5B-IQ4_XS.gguf
-      --host 127.0.0.1
+    proxy: "http://127.0.0.1:${PORT}"
+    cmd: >
+      C:\Users\zion\Apps\llm\bin\llama.cpp-cu13\llama-server.exe
+      -m C:\Users\zion\Apps\llm\models\MiniCPM5-15B-A2.5B-IQ4_XS.gguf
       --port ${PORT}
       -ngl 99
-      -c 32768
+      -c 65536
       -np 2
       -kvu
       -fa on
-      --jinja
-      --cache-type-k q8_0
-      --cache-type-v q8_0
     ttl: 300
 ```
 
-| 参数 | 含义 | 调优依据 |
-| :--- | :--- | :--- |
-| `healthCheckTimeout: 120` | 启动超时时间（秒） | 等待 `llama-server` 冷启动加载权重并返回 `/health` 的最大时间。 |
-| `"local-fast"` | 对外暴露的角色名 | **角色抽象层**。未来换模型只需改 `-m` 路径，上层应用零改动。 |
-| `-m ./models/...` | 模型相对路径 | 配合 VBS 切换工作目录，方便整个仓库跨机器迁移。 |
-| `--host 127.0.0.1` | 监听本地回环 | 仅本机与 WSL2（镜像网络）可访问，不暴露局域网。 |
-| `--port ${PORT}` | 动态端口占位符 | 由 `llama-swap` 自动分配内部端口并反代，勿写死。 |
-| `-ngl 99` | GPU 卸载层数 | 大于模型总层数，确保 100% 权重进显存，零 CPU 拖后腿。 |
-| `-c 32768` | 总上下文缓存池 | 32K 总容量，配合下方 Q8 量化仅增加不到 0.4GB 显存。 |
-| `-np 2` | 并行请求槽位数 | 允许 2 条请求同时计算，批量扫库吞吐更高。 |
-| `-kvu` | 统一 KV 缓存池 | `--kv-unified` 简写，打破静态切分，实现单请求 32K / 双并发动态共享。 |
-| `-fa on` | 开启 Flash Attention | 提速、省显存，且是开启 KV Cache 量化的前提。 |
-| `--jinja` | Jinja2 完整模板引擎 | 精准支持工具调用、系统提示词与思考模式开关。 |
-| `--cache-type-k/v q8_0` | KV Cache 8-bit 量化 | 上下文显存占用直接砍半且精度几乎无损。 |
-| `ttl: 300` | 闲置自动回收（秒） | 5 分钟无请求自动杀掉 `llama-server`，显存占用归零。 |
+#### 核心参数拆解
 
----
+- **`-c 65536 -np 2 -kvu`（动态共享 KV 池核心）**：
+- **单任务时**：独享全部 **64K** 上下文，零浪费。
+- **双并发时**：并非死板切死各 32K，而是动态共享 65536 Token 池——无论是 **32K + 32K**、**50K + 14K** 还是 **60K + 4K** 都能并行跑通。
+- **唯一边界**：极端情况下同时涌入两条超过 32K 的重型请求（如 `40K + 30K = 70K > 64K`）仍会触发 500 溢出报错；但日常主对话 + 后台摘要/扫库远低于此上限。
 
-## 快速开始
+- **`ttl: 300`**：闲置 5 分钟自动卸载模型并释放全部 10.5GB 显存，不影响日常游戏或视频剪辑（如 DaVinci Resolve）。
+- **启动网关**：
 
-### 1. 下载模型（国内镜像满速）
-* **Windows (PowerShell)**：
-  ```powershell
-  .\download.ps1
-  ```
-* **WSL / Linux**：
-  ```bash
-  ./download.sh
-  ```
-
-### 2. 启动网关与设置静默开机自启
-* **手动启动测试**：
-  ```powershell
-  llama-swap --config .\config.yaml --listen 127.0.0.1:8080
-  ```
-  控制台面板：`http://127.0.0.1:8080/ui` | OpenAI 接口：`http://127.0.0.1:8080/v1`
-* **Windows 静默开机自启（免 UAC 弹窗）**：
-  1. 右键仓库里的 `start-llama-swap.vbs` → **创建快捷方式**。
-  2. 按 `Win + R` 输入 `shell:startup` 回车，将快捷方式拖入启动文件夹即可。
-
-### 3. 一键接入 Magpie
-确保 `llama-swap` 已启动，运行：
 ```powershell
-.\setup-magpie.ps1
+C:\Users\zion\Apps\llm\bin\llama-swap.exe -config C:\Users\zion\Apps\llm\config.yaml -listen 127.0.0.1:8080
+
 ```
-脚本会自动完成：清理旧同名配置 → 注册 `llama-swap` (`local-fast`) → 设置 `context=32k` 与 `free=yes` → 并发限制为 `2` → 标记 `this-device yes`（防止云同步把本地 `127.0.0.1` 推给其他设备）→ 自动连通性测试。
-
-> **⚠️ 重要提醒（防 502 报错）**：
-> 1. **Magpie 代理设置**：运行脚本后，请打开 Magpie 界面进入 `llama-swap` 提供商设置，拉到最底部将 **连接 → 代理** 改为 **`直连 (Direct)`**。
-> 2. **Clash / mihomo 规则**：若开启了 TUN 模式，请确保代理规则最顶部包含本地回环直连：
->    ```yaml
->    - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
->    - IP-CIDR6,::1/128,DIRECT,no-resolve
->    ```
-> 3. **路由场景关闭思考**：当前默认开启思考（180 tok/s 下思考仅需 3~5 秒）。若用于 Magpie 意图路由追求毫秒级响应，可在额外请求体中添加：
->    `{"chat_template_kwargs": {"enable_thinking": false}}`
 
 ---
 
-## 典型应用场景
+### Step 3：构建高可用免费云端池（避坑公共共享池）
 
-* **Obsidian 个人知识库（隐私零泄露）**：配合 Obsidian 的 Copilot、Smart Connections 或 Text Generator 插件接入 `http://127.0.0.1:8080/v1`，对私密日记、学习笔记进行本地摘要、自动打标签（Tags）、双链推荐与本地 RAG 问答，数据 100% 不出本机。
-* **无视限流的批量处理**：批量分析上千个 GitHub Stars 仓库的 README 生成中文简介与分类标签，彻底告别免费云端 API 的 429 限流。
-* **Magpie 意图路由与高频开发辅助**：百毫秒级首字响应，胜任 Agent 意图分流、自动生成 Git Commit Message、编辑器轻量级代码补全（FIM）与报错初筛。
-* **离线推理辅助**：开启思考模式下 1000 token 推导仅需 ~5 秒，断网环境下依然可辅助拆解高数/线代题或排查代码逻辑。
+免费云端渠道稳定性差异极大，以下是基于真实调用日志总结的**渠道分级避坑指南**：
+
+| 渠道类型                 | 典型模型示例 | 实测表现 | 处置建议 |
+| ------------------------ | ------------ | -------- | -------- |
+| **个人独立账号渠道**<br> |
+
+<br>(`Our Free Model` 绑定自家账号) | `trae/deepseek-v4.1-flash`<br>
+
+<br>`workbuddy/deepseek-v4.1-flash`<br>
+
+<br>`codearts/deepseek-v4.1-flash` | **TRAE 实测 194 万 Token 0 失败、166 tok/s**；WorkBuddy 显示 `x0.00→免费` | **强烈推荐，排入 Tier 1 核心主力** |
+| **外部正规免费接口** | OpenCode Zen / OpenRouter `:free` | 偶发限流但整体可用，支持高达 1M 上下文 | **配置双 Key 轮流，排入 Tier 2 备份** |
+| **EAC 协付共享池** | `opencode/deepseek-v4.1-flash-free` | GitHub Star 授权免配，但 600+ 人共享；**失败率 ~43%（28 败 12），仅 19 tok/s** | **不要放第一顺位** |
+| **裸公共免费池** | 不带渠道前缀的 `*-free` | 极度不稳定（统计 120 回合失败 82 次，多数 4 次全败） | **彻底移出路由组** |
+| **弱小模型 / 盲盒路由** | `LFM3-1.7B`、`Free Models Router`、`Nemotron 3 Nano` | 代码与工具能力远弱于本地 15B-MoE | **全部禁用，防止抢占本地兜底位** |
+
+#### 实操准备
+
+1. 在 `Our Free Model` 面板的「免费账号渠道」中，登录并接入你自己的免费账号（**TRAE、WorkBuddy、CodeArts、Buddy、LobsterAI、Qoder** 等）。
+2. 在 Magpie 中接入 `our-free-model`、`opencode-zen`、`openrouter` 和本地 `llama-swap`（`context` 设为 `64k`）。
+3. **OpenRouter / OpenCode Zen 多 Key 优化**：若拥有多个免费 Key，在 Magpie 供应商多账号设置中开启 **`轮流` + `会话保持：自动**`，既平摊 RPM 限流，又避免中途切 Key 破坏缓存。
 
 ---
 
-## 后续可优化方向
+### Step 4：使用 Magpie CLI 重构三梯队路由组 `group/free`
 
-- [ ] **扩展多模态与嵌入槽位**：在 `config.yaml` 中利用 `llama-swap` 的多模型按需切换特性，新增 `local-vision`（MiniCPM-V/o 多模态识图）与 `local-embed`（本地 Embedding 模型，供 Obsidian 向量检索使用）。
-- [ ] **混合显卡输出释放显存**：若笔记本从独显直连切回混合输出（核显接管桌面与外接屏），可额外腾出 ~1.5GB 独显显存，届时可平滑升级至 `Q5_K_S` 或 `OL-Q5_K-Q4_K` 更高精度量化版。
-- [ ] **独立路由槽位**：若高频同时使用“极速路由（关思考）”与“深度推导（开思考）”，可在 Magpie 中配置双 Provider 指向同一 `llama-swap` 实例，实现零重载延迟的思考开关切换。
+> [!WARNING]
+> **为什么在 Magpie UI 里搜不到个人渠道模型？**
+> `our-free-model` 底层多达 713 个模型，Magpie 默认仅暴露 21 个公共模型，其余全隐藏在 `not shown` 中。必须先用 CLI 查出全量 ID 并显式暴露（`+model`）。
+
+#### 1. 查询个人渠道真实模型 ID（PowerShell）
+
+> [!CAUTION]
+> **安全提醒**：执行下方命令时请替换为你自己的本地 Key，**切勿将真实 API Key 写入脚本或提交至公开 Git 仓库**。
+
+```powershell
+$headers = @{ Authorization = "Bearer <YOUR_OFM_API_KEY>" }
+(Invoke-RestMethod "http://127.0.0.1:18900/v1/models" -Headers $headers).data.id |
+    Select-String "^(trae|workbuddy|codearts|qoder|lobsterai|zcode|buddy)/" |
+    Select-String "(deepseek|glm|claude|qwen|minimax|kimi|mimo)"
+
+```
+
+#### 2. 暴露精选个人渠道并一键构建 15 模型三梯队 `group/free`
+
+跨平台穿插排列（TRAE / WorkBuddy / CodeArts / Buddy / LobsterAI），避免单平台临时维护导致连续雪崩；同时避开高倍率积分黑洞（如 WorkBuddy 里的旗舰 GPT/Gemini，留作按需单点调用）：
+
+```powershell
+# 1. 在 our-free-model 中暴露 10 个精选个人渠道模型
+$ofmModels = @(
+    "trae/deepseek-v4.1-flash",
+    "workbuddy/deepseek-v4.1-flash",
+    "codearts/deepseek-v4.1-flash",
+    "trae/glm-5.4",
+    "buddy/deepseek-v4.1-flash",
+    "trae/kimi-k3.1-pro-highspeed",
+    "workbuddy/glm-5.4",
+    "lobsterai/qwen4-max",
+    "codearts/glm-5.3",
+    "trae/minimax-m4"
+)
+
+foreach ($m in $ofmModels) {
+    magpie.com provider models our-free-model "+$m"
+}
+
+# 2. 按三梯队顺序覆盖重构 group/free（自动清空杂乱的正则匹配规则）
+$groupModels = @(
+    # Tier 1：个人独立账号主力（跨平台错开，零失败高速主力）
+    "our-free-model/trae/deepseek-v4.1-flash",          # #1 x0.12->x0.06, 实测 166 tok/s
+    "our-free-model/workbuddy/deepseek-v4.1-flash",     # #2 x0.00->免费
+    "our-free-model/codearts/deepseek-v4.1-flash",      # #3
+    "our-free-model/trae/glm-5.4",                      # #4
+    "our-free-model/buddy/deepseek-v4.1-flash",         # #5
+    "our-free-model/trae/kimi-k3.1-pro-highspeed",      # #6 倍率较高(x1.91)，排中段防白烧
+    "our-free-model/workbuddy/glm-5.4",                 # #7
+    "our-free-model/lobsterai/qwen4-max",               # #8
+    "our-free-model/codearts/glm-5.3",                  # #9
+    "our-free-model/trae/minimax-m4",                   # #10
+
+    # Tier 2：外部免费公共备份（含 1M 超大上下文）
+    "opencode-zen/deepseek-v4.1-flash-free",            # #11
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",# #12 550B 强推理 + 1M 上下文
+    "opencode-zen/mimo-v2.6-flash-free",                # #13
+    "openrouter/google/gemma-4-31b-it:free",            # #14
+
+    # Tier 3：本地 RTX 5070 Ti 终极兜底（64K 内永不掉线）
+    "llama-swap/local-fast"                             # #15
+) -join ","
+
+magpie.com group set free models=$groupModels routing=order stays=session context=
+magpie.com group free
+
+```
+
+#### 3. Magpie 路由组高级决策参数（务必核对）
+
+| 设置项                     | 推荐值                       | 原因与避坑说明                                                                                            |
+| -------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
+| **路由 (`routing`)**       | **`按顺序 (order)`**         | 切勿用 `按权重`，否则 `local-fast` 会被随机抽中触发冷启动并打断云端会话                                   |
+| **会话保持 (`stays`)**     | **`整个会话 (session)`**     | **最关键设置！** 若选 `一轮之内`，每次发言换模型会导致前缀缓存（Prompt Cache）彻底失效                    |
+| **上下文窗口 (`context`)** | **`最大模型的 (留空)`**      | 对外暴露组内最大 1M；Magpie 会自动按长度过滤，**超过 64K 的对话自动跳过 `local-fast**`                    |
+| **迟迟不出字**             | **`30 秒`（或 `15~20 秒`）** | 免费云端最常见假死排队，默认 60 秒过慢，调短后兜底体感极顺滑                                              |
+| **被限流时**               | **`保持原位`**               | 配合 `整个会话`，当前对话会立刻锁死到 #2；等 #1 冷却恢复后，新会话自动用回最强 #1                         |
+| **成员全都忙**             | **`1 分钟`**                 | 防止短暂并发拥堵直接报终态错                                                                              |
+| **模型列表 (`listed`)**    | **`只列出本组 (no)`**        | 保持 Agent 下拉列表干净，成员统一通过 `group/free` 调度                                                   |
+| **推理强度 (`effort`)**    | **`按 agent`**               | 免费组无需降级省钱；**切忌用 `local-fast` 当决策分类器**（会频繁唤醒 `ttl` 已回收的本地显存并多跑思考链） |
+
+---
+
+### Step 5：配置 Magpie 资源库（64K 省上下文关键优化）
+
+本地 64K 池子寸土寸金，在 Magpie「资源库」中建议按以下极简原则开启：
+
+1. **RTK（必开）**：自动压缩终端命令输出（如超长 `git log`、构建日志、测试输出），大幅降低上下文膨胀速度。
+2. **MCP 服务器（必开三项优化）**：
+
+- 勾选 **`MCP 路由` + `按需加载工具` + `代码模式**`。
+- 例如 `github` 单个 MCP 就有 **46 个工具**，若直接全量注入会瞬间吃垮本地 64K 上下文；开启按需加载后，每次请求仅暴露「查找」和「运行」2 个元工具。
+- 推荐最小黄金组合：`context7`（查最新库文档）、`github`（管仓库）、`magpie-web-search`（联网检索）。
+
+3. **技能 / Skills（必开路由）**：
+
+- 开启 **`Skill 路由`** + **`符号链接`**（一处更新全 Agent 同步，平时只占极短描述）。
+- 实用推荐：`grill-me`（方案拷打）与 `lieflat-less-ai-tone`（基于 629 篇对照 + 270 对同题配对复测的三层实证去 AI 味工具，推翻了机械拉长短句/禁漂亮词等伪科学规则）。
+- **Skill 模型选型提醒**：`lieflat-less-ai-tone` 需要连续调脚本并对 40–80 条 JSON 候选严格按封闭判据打标，**不要用 `local-fast` 跑**，务必切到 `group/free` 或云端旗舰执行；使用带外发提示的第三方技能前建议先检查其 `scripts/` 源码。
+
+4. **全局指令（强烈建议）**：在「指令」中统一写入中文回复、简洁风格、Conventional Commits 等偏好，自动同步所有 Agent。
+5. **暂不需要开启**：`billion-context`（超大单体仓库时再开）、`Hooks` / `子代理`（留给重型云端工程）。
+
+---
+
+## 6. Harness 选型与客户端接入
+
+### 6.1 为什么终端 Agent 必须留在 WSL2 Arch Linux？
+
+- **Shell 语料压倒性优势**：LLM 预训练与 Agentic 后训练中 90% 以上为 Linux POSIX Shell（`grep`、`sed`、`awk`、管道、heredoc）。在 Windows 原生 PowerShell 下，路径反斜杠、引号转义和缺失 Unix 工具会让本地小模型的工具失败率翻倍。
+- **网络零折腾**：WSL2 开启 Mirrored Networking 后，直接通过 `[http://127.0.0.1:8080/v1](http://127.0.0.1:8080/v1)` 访问宿主机 `llama-swap` 及 Magpie。
+- **文件系统 IO 提醒**：小型文档库放在 `/mnt/c/...` 影响不大，但**高频开发的大代码仓库务必放在 WSL 原生文件系统（`~/Projects`）下**，避免跨系统挂载 IO 拖慢 Agent 的 `grep` 和 `git status`。
+
+### 6.2 OpenCode（`local-fast` 最佳终端拍档）
+
+- **推荐用法**：在 Magpie 中同时给 OpenCode 挂载 `llama-swap/local-fast` 与 `group/free`。日常默认停在 `local-fast` 处理文档、脚本、Git 同步；遇到硬骨头敲 `/model` 无缝切到 `group/free` 接管同一会话。
+- **三大神仙技巧**：
+
+1. **`Tab` 键秒切 `Plan` / `Build**`：先用纯只读 `Plan` 模式理清思路，确认后再切 `Build` 动刀。
+2. **配置 `small_model**`：在 `opencode.json` 中把 `small_model` 设为 `llama-swap/local-fast`，哪怕主会话在用云端模型，后台生成标题和摘要也自动白嫖本地算力。
+3. **项目根目录维护 `AGENTS.md**`：写清构建命令与代码规范，显著减少小模型试错。
+
+### 6.3 `omp` / oh-my-pi（云端旗舰的重型工程车）
+
+- **定位认知**：`omp` 客户端轻（无 Electron），但 **Harness 极重**（开局自带 LSP、子 Agent、MCP 和 `hashline edit`，固定上下文吃掉 14K–16K），天生为云端旗舰设计。
+- **Magpie 配置建议**：
+- 协议 & 上下文窗口：**`各模型自己的`**。
+- 顾问（Reviewer）：日常保持 **`关闭`**；若用小模型跑略复杂的改动可开 **`结束时`** 让云端强模型最后把关；**切忌开 `每轮**`（小模型多轮试错会拖慢速度并白烧额度）。
+
+### 6.4 Zed 编辑器接入（发挥 180 tok/s 速度的终极主场）
+
+Zed 内置的 Inline Assistant（行内重构、补注释、`@diagnostics` 修红线）上下文通常仅 **2K–6K**，正好落在 `local-fast` 最狂暴的 140–179 tok/s 区间。在 Zed `settings.json` 中添加：
+
+```json
+{
+  "language_models": {
+    "openai_compatible": {
+      "llama-swap": {
+        "api_url": "http://127.0.0.1:8080/v1",
+        "available_models": [
+          {
+            "name": "local-fast",
+            "display_name": "Local Fast (MiniCPM5)",
+            "max_tokens": 65536,
+            "max_output_tokens": 8192
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+配置后在 Agent 面板选中 `Local Fast (MiniCPM5)`，API Key 任意填写（如 `local`）即可启用。
+
+### 6.5 Neovim 接入（`codecompanion.nvim`）
+
+在 Lazy.nvim 插件配置中添加自定义 OpenAI 兼容 Adapter：
+
+```lua
+{
+  "olimorris/codecompanion.nvim",
+  dependencies = { "nvim-lua/plenary.nvim", "nvim-treesitter/nvim-treesitter" },
+  opts = {
+    adapters = {
+      llama_swap = function()
+        return require("codecompanion.adapters").extend("openai_compatible", {
+          env = {
+            url = "http://127.0.0.1:8080",
+            api_key = "local",
+            chat_url = "/v1/chat/completions",
+          },
+          schema = {
+            model = { default = "local-fast" },
+          },
+        })
+      end,
+    },
+    strategies = {
+      chat = { adapter = "llama_swap" },
+      inline = { adapter = "llama_swap" },
+    },
+  },
+}
+
+```
+
+### 6.6 关于多 Agent 工作台（T3 Code / Orca）的混搭边界
+
+T3 Code 与 Orca 本质上是套在外部 Agent 外的调度外壳（如多路 `git worktree` 并行）。受限于 12GB 显存与 `-np 2` 64K 池，**不建议拿本地 `local-fast` 同时跑 3～5 路并行开发**；最合理的混搭是主力分支走云端 Agent，顺手单开一个 worktree 跑 `OpenCode + local-fast` 补文档或写测试。
+
+---
+
+## 7. Magpie CLI 日常运维速查
+
+```powershell
+# 查看供应商暴露状态与隐藏模型数量
+magpie.com provider our-free-model
+
+# 暴露 / 隐藏单个个人渠道模型
+magpie.com provider models our-free-model "+trae/deepseek-v4.1-flash"
+magpie.com provider models our-free-model "-trae/deepseek-v4.1-flash"
+
+# 查看路由组当前顺序与参数
+magpie.com group free
+
+# 向路由组追加或移除模型
+magpie.com group set free models+=our-free-model/workbuddy/glm-5.3-flash
+magpie.com group set free models-=openrouter/google/gemma-4-31b-it:free
+
+# 临时手动锁定路由组只走某个模型（排查故障用）
+magpie.com group pick free llama-swap/local-fast
+# 恢复按顺序路由
+magpie.com group set free routing=order
+
+```
+
+---
+
+## 8. 关键避坑与边界提醒
+
+- [ ] **盯紧「共享 GPU 内存」**：压测或调大 `-c` 时，在任务管理器 / Argus 中查看 GPU 面板。只要共享 GPU 内存超过 1GB，就意味着显存溢出到系统内存，推理速度会瞬间腰斩，请立即降回 `-c 65536` 或检查是否开启了 `-fa on`。
+- [ ] **双并发总和上限**：`-c 65536 -np 2 -kvu` 下，同一瞬间两个并发请求的总 Token 不得超过 65536，否则触发 500 溢出。
+- [ ] **勿把本地思考模型设为路由器分类器**：`group/free` 的推理强度保持 `按 agent`，不要用带思考链且带 `ttl` 卸载的 `local-fast` 去给云端对话做每轮难度打分。
+- [ ] **保持会话锁死以吃满缓存**：`stays=session` 是长上下文百毫秒首字和 99% 缓存命中率的生命线，切勿改回 `turn` 或 `off`。
+- [ ] **严格隔离敏感凭据**：`Our Free Model`、OpenRouter、OpenCode Zen 的 API Key 仅保留在本地 Magpie 配置或环境变量中，严禁硬编码进本仓库任何脚本或文档。
