@@ -4,11 +4,11 @@ models:
   "local-fast":
     cmd: |
       llama-server
-      -m ./models/MiniCPM5-15B-A2.5B-IQ4_XS.gguf
+      -m C:\Users\zion\Apps\llm\models\MiniCPM5-15B-A2.5B-IQ4_XS.gguf
       --host 127.0.0.1
       --port ${PORT}
       -ngl 99
-      -c 32768
+      -c 65536
       -np 2
       -kvu
       -fa on

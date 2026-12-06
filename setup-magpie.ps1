@@ -20,7 +20,7 @@ magpie.com provider add $ProviderId `
     models=$ModelName
 
 # 3. 配置上下文上限（匹配 -c 32768 -np 2 -kvu 统一缓存池）并标记为免费模型
-magpie.com provider set $ProviderId context=32k free=yes
+magpie.com provider set $ProviderId context=64k free=yes
 
 # 4. 限制并发上限为 2（与 llama-server 的 -np 2 对齐）
 magpie.com provider account-concurrency $ProviderId $ApiKey 2
