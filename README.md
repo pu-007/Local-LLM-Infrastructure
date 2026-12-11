@@ -50,6 +50,9 @@
 
 <br>多 Agent 工作台 | 跨文件大型重构、陌生代码库深潜、LSP 语义追踪与子 Agent 安全/代码审查 |
 
+> [!NOTE]
+> 除上述主线外，本机还并行试用了 **Strata + `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS`**（见 4.4）：体感 **80–90 tok/s**，速度与能力都强于现有 MiniCPM5 方案，但分层卸载对内存 / 硬盘要求更高，待完成系统对比后再决定是否纳入路由架构。
+
 ---
 
 ## 2. 系统架构与路由流程图
@@ -78,12 +81,14 @@ flowchart TB
     subgraph LOCAL ["Windows 宿主机本地推理层 (RTX 5070 Ti 12GB)"]
         SWAP["llama-swap (:8080)<br/>按需冷热启停 ttl: 300s"]
         SERVER["llama-server (llama.cpp-cu13 / CUDA 13)<br/>MiniCPM5-15B-A2.5B-IQ4_XS<br/>-c 65536 -np 2 -kvu (VRAM 10.5~10.7 / 11.7 GB)"]
+        STRATA["Strata 一键部署（并行试跑）<br/>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS<br/>待 4.4 对比测试"]
     end
 
     ZED --> DIRECT
     OC -->|日常轻活 / small_model| DIRECT
     OC -->|"/model 秒切云端"| GROUP
     OMP -->|主力编码 / 复杂任务| GROUP
+    STRATA -.->|"对照测试 / 未来 local-strong"| OC
 
     RES -.->|注入精简上下文| OC
     RES -.->|注入精简上下文| OMP
@@ -190,6 +195,31 @@ C:\Users\zion\Apps\llm/          # WSL 内映射路径: /mnt/c/Users/zion/Apps/l
 
 相比上一代稠密本地编码模型（如 Qwen3 Coder 在长上下文下的严重掉速与工具调用僵化），新一代 **15B-A2.5B MoE + 原生 CUDA 13 + 低摩擦 Harness** 已经真正达到日常主力可用水准。
 
+### 4.4 并行试跑：Strata + Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS
+
+除手工搭建的 llama.cpp + llama-swap 主线外，本机同时安装了 [Strata](https://github.com/Niko1221/Strata)（Windows 版），并跑通了 **`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS`**。
+
+- **Strata 的定位**：开源（MIT）的本地推理一体化应用，支持 Windows / Linux / macOS，覆盖 NVIDIA、AMD、Intel Arc 与 Apple Silicon；提供**一键部署、内置模型下载、按本机硬件自动微调推理配置**，并暴露 OpenAI / Anthropic 兼容 API，可被 OpenCode、Codex CLI、`omp` 等直接接入（`strata launch` 启动，`strata connect` 查看各客户端接入方式）。
+- **模型规格**：`Qwen4-35B-A3B` 为 **35B 总参 / 3B 激活**的 MoE，`GSQ-RCO-IQ3_XXS` 是面向低显存场景的极端量化版本（`IQ3_XXS` 属 llama.cpp 的 3-bit 量化族）。相比 15B-A2.5B，它的知识底座更大，而激活参数相近，理论上速度不吃亏、能力上限更高。
+- **实测体感**：生成速度约 **80–90 tok/s**（纯生成数字上低于 `local-fast` 的 140–179 tok/s 峰值），但**整体体感速度与能力都比现有方案更强**，日常编码与工具调用表现超出预期，具备成为本地主力或「本地强力档」的潜力。
+- **资源代价（关键差异）**：Strata 会把不同层的权重分别放进 **显存 / 内存 / 硬盘** 做分层卸载，因此对**内存和硬盘空间要求明显更高**，不像 MiniCPM 方案那样节省资源。本机 32GB 内存跑它已经偏紧张，**64GB 内存跑大上下文会舒服很多**。
+- **结论**：**目前仅作并行试跑，有待进一步对比测试**，暂不替换现有 `local-fast`，也不修改 `group/free` 的 Tier 3 兜底配置。
+
+待补的对比项（后续实测后回填本节）：
+
+| 对比维度 | 说明 |
+| --- | --- |
+| 短上下文生成速度 | 目前体感 **80–90 tok/s**，低于 `local-fast` 的 140–179 tok/s 峰值，但整体体感更快，需在同等任务下正式测一遍 |
+| 长上下文生成速度 | 30K 以上是否仍能守住 50 tok/s |
+| 首字延迟与缓存命中 | 前缀缓存复用率、TTFT 是否同样在百毫秒级 |
+| 显存 / 内存 / 硬盘占用 | 分层卸载对内存与硬盘要求高：32GB 内存偏紧，64GB 内存跑大上下文更舒服 |
+| Agent 工具调用 | OpenCode / `omp` 下多轮编辑命中率与自主排错能力 |
+| 与 llama-swap 共存 | 两套后端同时常驻会争抢显存，需确认端口与显存调度策略 |
+| 路由定位 | 替换 `local-fast`，还是新增 `local-strong` 档位按任务分流 |
+
+> [!WARNING]
+> 测试 Strata 时请先确认 llama-swap 的 `local-fast` 已因 `ttl: 300` 卸载，或临时停掉其中一个后端。两者同时加载模型会直接挤爆 11.7GB 专用显存，测出来的速度没有参考价值。
+
 ---
 
 ## 5. 从零搭建详细步骤
@@ -242,6 +272,9 @@ models:
 C:\Users\zion\Apps\llm\bin\llama-swap.exe -config C:\Users\zion\Apps\llm\config.yaml -listen 127.0.0.1:8080
 
 ```
+
+> [!TIP]
+> **不想手工调参？** 可以并行试用 [Strata](https://github.com/Niko1221/Strata)：一键安装、内置模型下载、按硬件自动微调配置，跑 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` 体感 **80–90 tok/s**，速度与能力都强于现有方案；代价是分层卸载对内存 / 硬盘要求更高（64GB 内存跑大上下文更舒服）。目前仅作为对照方案，实测对比见 [4.4](#44-并行试跑strata--qwen4-35b-a3b-gsq-rco-iq3_xxs)。注意它与 `local-fast` 会争抢显存，切换前先让 `ttl: 300` 把旧模型卸掉。
 
 ---
 
@@ -500,3 +533,5 @@ magpie.com group set free routing=order
 - [ ] **勿把本地思考模型设为路由器分类器**：`group/free` 的推理强度保持 `按 agent`，不要用带思考链且带 `ttl` 卸载的 `local-fast` 去给云端对话做每轮难度打分。
 - [ ] **保持会话锁死以吃满缓存**：`stays=session` 是长上下文百毫秒首字和 99% 缓存命中率的生命线，切勿改回 `turn` 或 `off`。
 - [ ] **严格隔离敏感凭据**：`Our Free Model`、OpenRouter、OpenCode Zen 的 API Key 仅保留在本地 Magpie 配置或环境变量中，严禁硬编码进本仓库任何脚本或文档。
+- [ ] **Strata 与 llama-swap 不要同时常驻**：`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` 与 `MiniCPM5-15B-A2.5B` 同时加载会挤爆 11.7GB 专用显存。做对比测试时先停掉一侧，或等 `ttl: 300` 把另一侧卸载后再压测。
+- [ ] **Strata 吃内存和硬盘**：分层卸载会把部分权重放到系统内存与硬盘，32GB 内存跑大上下文偏紧张，**64GB 内存**才谈得上舒服；硬盘也要预留足够空间放模型。
