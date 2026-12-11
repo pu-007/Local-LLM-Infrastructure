@@ -15,7 +15,7 @@
 - [Step 1：部署原生 CUDA 13 推理后端](https://www.google.com/search?q=%23step-1%E9%83%A8%E7%BD%B2%E5%8E%9F%E7%94%9F-cuda-13-%E6%8E%A8%E7%90%86%E5%90%8E%E7%AB%AF)
 - [Step 2：配置 llama-swap 动态 64K 共享池](https://www.google.com/search?q=%23step-2%E9%85%8D%E7%BD%AE-llama-swap-%E5%8A%A8%E6%80%81-64k-%E5%85%B1%E4%BA%AB%E6%B1%A0)
 - [Step 3：构建高可用免费云端池（避坑公共共享池）](https://www.google.com/search?q=%23step-3%E6%9E%84%E5%BB%BA%E9%AB%98%E5%8F%AF%E7%94%A8%E5%85%8D%E8%B4%B9%E4%BA%91%E7%AB%AF%E6%B1%A0%E9%81%BF%E5%9D%91%E5%85%AC%E5%85%B1%E5%85%B1%E4%BA%AB%E6%B1%A0)
-- [Step 4：使用 Magpie CLI 重构三梯队路由组 group/free](https://www.google.com/search?q=%23step-4%E4%BD%BF%E7%94%A8-magpie-cli-%E9%87%8D%E6%9E%84%E4%B8%89%E6%A2%AF%E9%98%9F%E8%B7%AF%E7%94%B1%E7%BB%84-groupfree)
+- [Step 4：使用 Magpie CLI 重构两梯队路由组 group/free](https://www.google.com/search?q=%23step-4%E4%BD%BF%E7%94%A8-magpie-cli-%E9%87%8D%E6%9E%84%E4%B8%A4%E6%A2%AF%E9%98%9F%E8%B7%AF%E7%94%B1%E7%BB%84-groupfree)
 - [Step 5：配置 Magpie 资源库（64K 省上下文关键优化）](https://www.google.com/search?q=%23step-5%E9%85%8D%E7%BD%AE-magpie-%E8%B5%84%E6%BA%90%E5%BA%9364k-%E7%9C%81%E4%B8%8A%E4%B8%8B%E6%96%87%E5%85%B3%E9%94%AE%E4%BC%98%E5%8C%96)
 
 - [6. Harness 选型与客户端接入](https://www.google.com/search?q=%236-harness-%E9%80%89%E5%9E%8B%E4%B8%8E%E5%AE%A2%E6%88%B7%E7%AB%AF%E6%8E%A5%E5%85%A5)
@@ -38,15 +38,17 @@
 
 <br>动态 **64K** 共享池 | **Zed** / **Neovim**<br>
 
-<br>**OpenCode** (WSL2) | 行内重构、报错解释、改文档、写脚本、Git 提交与变基、OpenCode `small_model` 杂活、离线/限流终极兜底 |
+<br>**OpenCode** (WSL2) | 行内重构、报错解释、改文档、写脚本、Git 提交与变基、OpenCode `small_model` 杂活；**仅客户端直连，不加入 `group/free`** |
 | **Free Cloud Tier** | `group/free` 路由组<br>
 
-<br>（10 个人渠道 + 4 外部备份 + 1 本地兜底） | 主力实测 **166 tok/s**<br>
+<br>（10 个人渠道 + 3 外部备份，无本地兜底） | 主力实测 **166 tok/s**<br>
 
 <br>最大 **1M** 上下文 | **OpenCode** / **Codex**<br>
 
 <br>**`omp`** (轻中度任务) | 常规编码开发、长文深度分析、规则严谨的 Skill（如去 AI 味三层检测） |
-| **Cloud Deep** | 云端旗舰订阅 / 商业主力模型 | **200K+** 上下文 | **`omp` (oh-my-pi)**<br>
+| **Cloud Deep** | 云端旗舰订阅 / 商业主力模型<br>
+
+<br>（如 GitHub Copilot Pro，学生认证可享免费/优惠） | **200K+** 上下文 | **`omp` (oh-my-pi)**<br>
 
 <br>多 Agent 工作台 | 跨文件大型重构、陌生代码库深潜、LSP 语义追踪与子 Agent 安全/代码审查 |
 
@@ -70,12 +72,12 @@ flowchart TB
     subgraph MAGPIE ["Magpie 统一路由与资源网关"]
         RES["资源库优化<br/>RTK 终端压缩 · MCP 按需加载 · Skill 路由"]
         DIRECT["直连通路<br/>llama-swap/local-fast"]
-        GROUP["路由组 group/free<br/>routing=order · stays=session<br/>TTFT 30s 超时切换 · context=1M"]
+        GROUP["路由组 group/free<br/>routing=order · stays=session · listed=yes<br/>TTFT 30s 超时切换 · context=1M"]
     end
 
     subgraph FREECLOUD ["免费云端层 (Tier 1 & Tier 2)"]
         OFM["Tier 1: Our Free Model (:18900)<br/>个人独立账号渠道 (10 模型跨平台错开)<br/>TRAE · WorkBuddy · CodeArts · Buddy · LobsterAI"]
-        EXT["Tier 2: 外部免费公共备份 (4 模型)<br/>OpenCode Zen · OpenRouter<br/>(双 Key 轮流 + 会话保持自动)"]
+        EXT["Tier 2: 外部免费公共备份 (3 模型)<br/>OpenCode Zen · OpenRouter<br/>(双 Key 轮流 + 会话保持自动)"]
     end
 
     subgraph LOCAL ["Windows 宿主机本地推理层 (RTX 5070 Ti 12GB)"]
@@ -96,21 +98,17 @@ flowchart TB
     DIRECT --> SWAP
     GROUP -->|"优先 1~10"| OFM
     OFM -->|"限流 / 30s 无首字"| EXT
-    EXT -->|"全忙且上下文 ≤ 64K 兜底"| SWAP
     SWAP --> SERVER
 
 ```
 
-### 2.2 动态 64K KV 池与 `group/free` 故障转移机制
+### 2.2 `group/free` 故障转移（无本地兜底）与本地直连分工
+
+`group/free` 只保留云端成员：前几个 DeepSeek 渠道实测又快又足量，本地 64K 上下文相对太小、实际用不上，因此不再作为组成员兜底。
 
 ```mermaid
 flowchart LR
-    REQ["Agent 发起请求"] --> LEN{"当前上下文长度"}
-
-    LEN -->|"> 64K Token"| SKIP["Magpie 自动跳过 local-fast<br/>仅在 128K~1M 云端池流转"]
-    LEN -->|"≤ 64K Token"| T1["尝试 Tier 1 个人账号主力<br/>(#1 TRAE → #2 WorkBuddy → ...)"]
-
-    SKIP --> T1
+    REQ["Agent 发起请求"] --> T1["尝试 Tier 1 个人账号主力<br/>(#1 TRAE → #2 WorkBuddy → ...)"]
 
     T1 --> OK1{"30 秒内正常吐字?"}
     OK1 -->|是| LOCK["stays=session<br/>锁定当前模型复用前缀缓存"]
@@ -118,9 +116,14 @@ flowchart LR
 
     NEXT --> OK2{"云端全部不可用?"}
     OK2 -->|否| LOCK
-    OK2 -->|"是且 ≤ 64K"| FALLBACK["Tier 3 终极兜底<br/>llama-swap/local-fast"]
+    OK2 -->|是| FAIL["直接报错<br/>稍后重试或手动切本地"]
+```
 
-    FALLBACK --> KV{"64K 动态 KV 池 (-np 2 -kvu)"}
+本地 `local-fast` 的 64K 动态 KV 池仍服务于**客户端直连**场景（Zed / Neovim 行内、OpenCode `small_model`、离线兜底），与路由组解耦：
+
+```mermaid
+flowchart LR
+    DIRECT["直连请求<br/>Zed · Neovim · small_model"] --> KV{"64K 动态 KV 池 (-np 2 -kvu)"}
     KV -->|"单并发"| S1["独享全部 64K 上下文"]
     KV -->|"双并发"| S2["动态弹性分配<br/>如 32K+32K / 50K+14K<br/>(总和 ≤ 65536 即零溢出)"]
 
@@ -203,7 +206,7 @@ C:\Users\zion\Apps\llm/          # WSL 内映射路径: /mnt/c/Users/zion/Apps/l
 - **模型规格**：`Qwen4-35B-A3B` 为 **35B 总参 / 3B 激活**的 MoE，`GSQ-RCO-IQ3_XXS` 是面向低显存场景的极端量化版本（`IQ3_XXS` 属 llama.cpp 的 3-bit 量化族）。相比 15B-A2.5B，它的知识底座更大，而激活参数相近，理论上速度不吃亏、能力上限更高。
 - **实测体感**：生成速度约 **80–90 tok/s**（纯生成数字上低于 `local-fast` 的 140–179 tok/s 峰值），但**整体体感速度与能力都比现有方案更强**，日常编码与工具调用表现超出预期，具备成为本地主力或「本地强力档」的潜力。
 - **资源代价（关键差异）**：Strata 会把不同层的权重分别放进 **显存 / 内存 / 硬盘** 做分层卸载，因此对**内存和硬盘空间要求明显更高**，不像 MiniCPM 方案那样节省资源。本机 32GB 内存跑它已经偏紧张，**64GB 内存跑大上下文会舒服很多**。
-- **结论**：**目前仅作并行试跑，有待进一步对比测试**，暂不替换现有 `local-fast`，也不修改 `group/free` 的 Tier 3 兜底配置。
+- **结论**：**目前仅作并行试跑，有待进一步对比测试**，暂不替换现有 `local-fast`；路由组已不含本地兜底，后续若纳入，更可能作为独立的 `local-strong` 档位而非 `group/free` 成员。
 
 待补的对比项（后续实测后回填本节）：
 
@@ -294,7 +297,7 @@ C:\Users\zion\Apps\llm\bin\llama-swap.exe -config C:\Users\zion\Apps\llm\config.
 | **外部正规免费接口** | OpenCode Zen / OpenRouter `:free` | 偶发限流但整体可用，支持高达 1M 上下文 | **配置双 Key 轮流，排入 Tier 2 备份** |
 | **EAC 协付共享池** | `opencode/deepseek-v4.1-flash-free` | GitHub Star 授权免配，但 600+ 人共享；**失败率 ~43%（28 败 12），仅 19 tok/s** | **不要放第一顺位** |
 | **裸公共免费池** | 不带渠道前缀的 `*-free` | 极度不稳定（统计 120 回合失败 82 次，多数 4 次全败） | **彻底移出路由组** |
-| **弱小模型 / 盲盒路由** | `LFM3-1.7B`、`Free Models Router`、`Nemotron 3 Nano` | 代码与工具能力远弱于本地 15B-MoE | **全部禁用，防止抢占本地兜底位** |
+| **弱小模型 / 盲盒路由** | `LFM3-1.7B`、`Free Models Router`、`Nemotron 3 Nano` | 代码与工具能力远弱于主力云端模型 | **全部禁用，防止混进路由组抢占前排** |
 
 #### 实操准备
 
@@ -302,9 +305,12 @@ C:\Users\zion\Apps\llm\bin\llama-swap.exe -config C:\Users\zion\Apps\llm\config.
 2. 在 Magpie 中接入 `our-free-model`、`opencode-zen`、`openrouter` 和本地 `llama-swap`（`context` 设为 `64k`）。
 3. **OpenRouter / OpenCode Zen 多 Key 优化**：若拥有多个免费 Key，在 Magpie 供应商多账号设置中开启 **`轮流` + `会话保持：自动**`，既平摊 RPM 限流，又避免中途切 Key 破坏缓存。
 
+> [!TIP]
+> **Cloud Deep 层省钱思路**：GitHub Copilot Pro 对**学生认证**有免费/优惠政策，认证通过后可作为云端旗舰的平价替代，接进 `omp` 处理跨文件重构、代码审查等重型任务，比直接订阅商业旗舰模型划算不少。
+
 ---
 
-### Step 4：使用 Magpie CLI 重构三梯队路由组 `group/free`
+### Step 4：使用 Magpie CLI 重构两梯队路由组 `group/free`
 
 > [!WARNING]
 > **为什么在 Magpie UI 里搜不到个人渠道模型？**
@@ -323,9 +329,9 @@ $headers = @{ Authorization = "Bearer <YOUR_OFM_API_KEY>" }
 
 ```
 
-#### 2. 暴露精选个人渠道并一键构建 15 模型三梯队 `group/free`
+#### 2. 暴露精选个人渠道并一键构建 13 模型两梯队 `group/free`
 
-跨平台穿插排列（TRAE / WorkBuddy / CodeArts / Buddy / LobsterAI），避免单平台临时维护导致连续雪崩；同时避开高倍率积分黑洞（如 WorkBuddy 里的旗舰 GPT/Gemini，留作按需单点调用）：
+跨平台穿插排列（TRAE / WorkBuddy / CodeArts / Buddy / LobsterAI），避免单平台临时维护导致连续雪崩；同时避开高倍率积分黑洞（如 WorkBuddy 里的旗舰 GPT/Gemini，留作按需单点调用）。**组内只放云端渠道**：前几个 DeepSeek 又快又足量，本地 `local-fast` 的 64K 上下文相对太小，已移出路由组，只在客户端直连使用。
 
 ```powershell
 # 1. 在 our-free-model 中暴露 10 个精选个人渠道模型
@@ -346,7 +352,7 @@ foreach ($m in $ofmModels) {
     magpie.com provider models our-free-model "+$m"
 }
 
-# 2. 按三梯队顺序覆盖重构 group/free（自动清空杂乱的正则匹配规则）
+# 2. 按两梯队顺序覆盖重构 group/free（自动清空杂乱的正则匹配规则）
 $groupModels = @(
     # Tier 1：个人独立账号主力（跨平台错开，零失败高速主力）
     "our-free-model/trae/deepseek-v4.1-flash",          # #1 x0.12->x0.06, 实测 166 tok/s
@@ -363,30 +369,29 @@ $groupModels = @(
     # Tier 2：外部免费公共备份（含 1M 超大上下文）
     "opencode-zen/deepseek-v4.1-flash-free",            # #11
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",# #12 550B 强推理 + 1M 上下文
-    "opencode-zen/mimo-v2.6-flash-free",                # #13
-    "openrouter/google/gemma-4-31b-it:free",            # #14
-
-    # Tier 3：本地 RTX 5070 Ti 终极兜底（64K 内永不掉线）
-    "llama-swap/local-fast"                             # #15
+    "opencode-zen/mimo-v2.6-flash-free"                 # #13
 ) -join ","
 
-magpie.com group set free models=$groupModels routing=order stays=session context=
+magpie.com group set free models=$groupModels routing=order stays=session context= listed=yes
 magpie.com group free
 
 ```
+
+> [!TIP]
+> **`listed=yes`**：让组内每个成员模型同时出现在 Agent 的模型列表里，既能整体走 `group/free` 自动调度，也能临时手动点名某个成员单独使用（如排查某个渠道、单点调用高倍率模型）。若想让下拉列表只留一个 `group/free` 入口，再改回 `listed=no`。
 
 #### 3. Magpie 路由组高级决策参数（务必核对）
 
 | 设置项                     | 推荐值                       | 原因与避坑说明                                                                                            |
 | -------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| **路由 (`routing`)**       | **`按顺序 (order)`**         | 切勿用 `按权重`，否则 `local-fast` 会被随机抽中触发冷启动并打断云端会话                                   |
+| **路由 (`routing`)**       | **`按顺序 (order)`**         | 免费渠道质量不均，按顺序先用最快的 DeepSeek；不要用 `按权重` 把请求随机分给弱渠道                       |
 | **会话保持 (`stays`)**     | **`整个会话 (session)`**     | **最关键设置！** 若选 `一轮之内`，每次发言换模型会导致前缀缓存（Prompt Cache）彻底失效                    |
-| **上下文窗口 (`context`)** | **`最大模型的 (留空)`**      | 对外暴露组内最大 1M；Magpie 会自动按长度过滤，**超过 64K 的对话自动跳过 `local-fast**`                    |
+| **上下文窗口 (`context`)** | **`最大模型的 (留空)`**      | 对外暴露组内最大 1M；组内成员都支持长上下文，无需再为 64K 本地模型做长度过滤                              |
 | **迟迟不出字**             | **`30 秒`（或 `15~20 秒`）** | 免费云端最常见假死排队，默认 60 秒过慢，调短后兜底体感极顺滑                                              |
 | **被限流时**               | **`保持原位`**               | 配合 `整个会话`，当前对话会立刻锁死到 #2；等 #1 冷却恢复后，新会话自动用回最强 #1                         |
 | **成员全都忙**             | **`1 分钟`**                 | 防止短暂并发拥堵直接报终态错                                                                              |
-| **模型列表 (`listed`)**    | **`只列出本组 (no)`**        | 保持 Agent 下拉列表干净，成员统一通过 `group/free` 调度                                                   |
-| **推理强度 (`effort`)**    | **`按 agent`**               | 免费组无需降级省钱；**切忌用 `local-fast` 当决策分类器**（会频繁唤醒 `ttl` 已回收的本地显存并多跑思考链） |
+| **模型列表 (`listed`)**    | **`列出成员 (yes)`**         | 组内成员同时出现在 Agent 模型列表中：可走 `group/free` 自动调度，也可手动点名单个成员排查或单点使用        |
+| **推理强度 (`effort`)**    | **`按 agent`**               | 免费组无需降级省钱；分类器仍不要用本地 `local-fast`（会频繁唤醒 `ttl` 已回收的本地显存并多跑思考链）      |
 
 ---
 
@@ -510,15 +515,18 @@ magpie.com provider our-free-model
 magpie.com provider models our-free-model "+trae/deepseek-v4.1-flash"
 magpie.com provider models our-free-model "-trae/deepseek-v4.1-flash"
 
-# 查看路由组当前顺序与参数
+# 查看路由组当前顺序、参数与成员列表
 magpie.com group free
 
 # 向路由组追加或移除模型
 magpie.com group set free models+=our-free-model/workbuddy/glm-5.3-flash
-magpie.com group set free models-=openrouter/google/gemma-4-31b-it:free
+magpie.com group set free models-=opencode-zen/mimo-v2.6-flash-free
+
+# 让组内成员同时出现在 Agent 模型列表（可手动点名单个成员）
+magpie.com group set free listed=yes
 
 # 临时手动锁定路由组只走某个模型（排查故障用）
-magpie.com group pick free llama-swap/local-fast
+magpie.com group pick free our-free-model/trae/deepseek-v4.1-flash
 # 恢复按顺序路由
 magpie.com group set free routing=order
 
